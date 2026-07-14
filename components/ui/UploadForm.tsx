@@ -15,8 +15,25 @@ import {
   FormLabel,
   FormMessage,
 } from "@/components/ui/form";
-import { cn } from "@/lib/utils";
-import { voiceCategories, voiceOptions } from "@/lib/constants";
+import { cn, parsePDFFile } from "@/lib/utils";
+import {
+  ACCEPTED_IMAGE_TYPES,
+  ACCEPTED_PDF_TYPES,
+  DEFAULT_VOICE,
+  MAX_FILE_SIZE,
+  MAX_IMAGE_SIZE,
+  voiceCategories,
+  voiceOptions,
+} from "@/lib/constants";
+import { useAuth } from "@clerk/nextjs";
+import { toast } from "sonner";
+import {
+  checkBookExists,
+  CreateBooks,
+  saveBookSegments,
+} from "@/lib/actions/book.actions";
+import { useRouter } from "next/navigation";
+import { upload } from "@vercel/blob/client";
 
 const formSchema = z.object({
   pdfFile: z
@@ -24,13 +41,43 @@ const formSchema = z.object({
     .refine((file) => file instanceof File && file.size > 0, {
       message: "Please upload a PDF file.",
     })
-    .refine((file) => file instanceof File && file.type === "application/pdf", {
-      message: "Please upload a valid PDF document.",
-    }),
-  coverImage: z.any().optional(),
+    .refine((file) => file instanceof File && file.size <= MAX_FILE_SIZE, {
+      message: `PDF file must be ${Math.round(MAX_FILE_SIZE / (1024 * 1024))}MB or smaller.`,
+    })
+    .refine(
+      (file) => file instanceof File && ACCEPTED_PDF_TYPES.includes(file.type),
+      {
+        message: "Please upload a valid PDF document.",
+      },
+    ),
+  coverImage: z
+    .any()
+    .optional()
+    .refine(
+      (file) => file === undefined || (file instanceof File && file.size > 0),
+      {
+        message: "Please upload a valid cover image.",
+      },
+    )
+    .refine(
+      (file) =>
+        file === undefined ||
+        (file instanceof File && file.size <= MAX_IMAGE_SIZE),
+      {
+        message: `Cover image must be ${Math.round(MAX_IMAGE_SIZE / (1024 * 1024))}MB or smaller.`,
+      },
+    )
+    .refine(
+      (file) =>
+        file === undefined ||
+        (file instanceof File && ACCEPTED_IMAGE_TYPES.includes(file.type)),
+      {
+        message: "Please upload a valid image file.",
+      },
+    ),
   title: z.string().trim().min(1, { message: "Title is required." }),
   author: z.string().trim().min(1, { message: "Author name is required." }),
-  voice: z.string().min(1, { message: "Please choose a voice." }),
+  persona: z.string().min(1, { message: "Please choose a voice." }),
 });
 
 type FormValues = z.infer<typeof formSchema>;
@@ -58,15 +105,17 @@ const UploadForm = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
+  const { userId } = useAuth();
+  const router = useRouter();
 
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
-      pdfFile: undefined,
-      coverImage: undefined,
       title: "",
       author: "",
-      voice: "",
+      pdfFile: undefined,
+      coverImage: undefined,
+      persona: DEFAULT_VOICE,
     },
   });
 
@@ -77,13 +126,103 @@ const UploadForm = () => {
     | File
     | undefined;
 
-  const onSubmit = async (values: FormValues) => {
+  //On Begin Synthesis
+  const onSubmit = async (data: FormValues) => {
+    if (!userId) {
+      return toast.error("Please login to upload the books");
+    }
     setIsSubmitting(true);
 
+    //PostHog -> Track Book Uploads...
+
     try {
-      await new Promise((resolve) => window.setTimeout(resolve, 1400));
-      console.log("Book submission values", values);
+      const existsCheck = await checkBookExists(data.title);
+      const fileTitle = data.title.replace(/\s+/g, "-").toLocaleLowerCase();
+      const pdfFile = data.pdfFile;
+      const parsedPDF = await parsePDFFile(pdfFile);
+
+      if (parsedPDF.content.length === 0) {
+        toast.error(
+          "Failed to parse PDF. Please try again with different file",
+        );
+        return;
+      }
+
+      const uploadedPDFBlob = await upload(fileTitle, pdfFile, {
+        access: "public",
+        handleUploadUrl: "/api/upload",
+        contentType: "application/pdf",
+      });
+
+      let coverURL: string;
+
+      if (data.coverImage && data.coverImage.length > 0) {
+        const coverFile = data.coverImage;
+        const uploadCoverBlob = await upload(
+          `${fileTitle}_cover.png`,
+          coverFile,
+          {
+            access: "public",
+            handleUploadUrl: "/api/upload",
+            contentType: coverFile.type,
+          },
+        );
+        coverURL = uploadCoverBlob.url;
+      } else {
+        const response = await fetch(parsedPDF.cover);
+        const blob = await response.blob();
+        const uploadCoverBlob = await upload(`${fileTitle}_cover.png`, blob, {
+          access: "public",
+          handleUploadUrl: "/api/upload",
+          contentType: "image/png",
+        });
+        coverURL = uploadCoverBlob.url;
+      }
+
+      //Post Books to Database
+      const book = await CreateBooks({
+        clerkId: userId,
+        title: data.title,
+        author: data.author,
+        persona: data.persona,
+        fileURL: uploadedPDFBlob.url,
+        fileBlobKey: uploadedPDFBlob.pathname,
+        coverURL,
+        fileSize: pdfFile.size,
+      });
+
+      if (!book.success) {
+        throw new Error("Failed to create book");
+      }
+
+      //Check if book already exists
+      if (existsCheck.exists && existsCheck.book) {
+        toast.info("Book with same title already exists");
+        form.reset();
+        router.push(`/books/${existsCheck.book.slug}`);
+        return;
+      }
+
+      //Create segments for the books
+      const segments = await saveBookSegments(
+        book.data._id,
+        userId,
+        parsedPDF.content,
+      );
+
+      await toast.success("Book added successfully.");
+
+      if (!segments.success) {
+        toast.error("Failed to save book segments");
+        throw new Error("Failed to save book segments");
+      }
+
       form.reset();
+      router.push(`/`);
+      // router.push(`/books/${book.data.slug}`);
+    } catch (e) {
+      console.error(e);
+      toast.error("Failed to upload book. Please try again later.");
     } finally {
       setIsSubmitting(false);
     }
@@ -250,13 +389,14 @@ const UploadForm = () => {
 
             <FormField
               control={form.control}
-              name="voice"
+              name="persona"
               render={({ field }) => (
                 <FormItem>
                   <FormLabel className="form-label">
                     Choose Assistant Voice
                   </FormLabel>
                   <div className="space-y-4">
+                    {/* Male Voices */}
                     <div>
                       <p className="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-[var(--text-secondary)]">
                         Male Voices
@@ -292,6 +432,7 @@ const UploadForm = () => {
                         })}
                       </div>
                     </div>
+                    {/* Female Voices */}
                     <div>
                       <p className="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-[var(--text-secondary)]">
                         Female Voices
@@ -306,7 +447,7 @@ const UploadForm = () => {
                               className={cn(
                                 "voice-selector-option voice-selector-option-default flex h-full flex-col items-start text-left",
                                 field.value === femaleVoice.name &&
-                                  "voice-selector-femaleVoice-selected",
+                                  "voice-selector-option-selected",
                               )}
                             >
                               <input

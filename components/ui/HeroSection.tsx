@@ -2,7 +2,7 @@ import Image from "next/image";
 
 const HeroSection = () => {
   return (
-    <main className="min-h-screen bg-[var(--background)] py-16">
+    <main className="min-h-screen bg-[var(--background)] py-20">
       <section className="mx-auto max-w-7xl px-5">
         <div className="overflow-hidden rounded-[2rem] border border-[rgba(33,42,59,0.08)] bg-[#f7ead2] shadow-soft-lg">
           <div className="grid gap-8 px-6 py-10 md:grid-cols-[1.25fr_1fr_0.95fr] md:px-12 md:py-16 lg:gap-10">
@@ -16,7 +16,12 @@ const HeroSection = () => {
                 Convert your books into interactive AI conversations. Listen,
                 learn, and discuss your favorite reads.
               </p>
-              <button className="btn-primary w-fit rounded-[14px] px-6 py-3 text-base">
+              <button
+                className="btn-primary w-fit rounded-[14px] px-6 py-3 text-base"
+                // onClick={() => {
+                //   router.push("/books/new");
+                // }}
+              >
                 + Add new book
               </button>
             </div>

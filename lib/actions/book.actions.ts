@@ -64,7 +64,7 @@ export const checkBookExists = async (title: string) => {
   }
 };
 
-export const createBook = async (data: CreateBook) => {
+export const CreateBooks = async (data: CreateBook) => {
   try {
     await connectToDatabase();
 

@@ -3,6 +3,7 @@ import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { DEFAULT_VOICE, voiceOptions } from "./constants";
 
+//Checking classes by ternary condition in next.js
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
